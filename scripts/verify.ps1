@@ -31,6 +31,7 @@ $requiredFiles = @(
   "scripts/performance-audit.py",
   "scripts/pwa-audit.py",
   "scripts/qr-handoff-audit.py",
+  "scripts/rrg-circular-audit.py",
   "scripts/package-dist.ps1",
   "scripts/prepare-dist.ps1",
   "scripts/run-all-checks.ps1",
@@ -149,6 +150,8 @@ Assert-Check ($js.Contains('RRG_PERIODS = [10, 14, 20, 50, 100, 150, 200]') -and
 Assert-Check ($js.Contains('function ema') -and $js.Contains('relativeStrengthRatio') -and $js.Contains('smoothedRelativeStrength = ema(relativeStrength, lengthPeriod)') -and $js.Contains('ema(relativeStrengthRatio, smoothPeriod)') -and $js.Contains('ratioValue / smoothedRatioValue')) "Pine-style user-defined Length and Smooth formula"
 Assert-Check (-not ($js.Contains('function normalizeSeries') -or $js.Contains('function toJdkValue') -or $js.Contains('RRG_BASE_LENGTH') -or $js.Contains('NORMALIZATION_SCALE') -or $js.Contains('MIN_NORMALIZATION_SAMPLES') -or $js.Contains('function wilderRsi') -or $js.Contains('function rsiFromAverages') -or $js.Contains('calculateRelativePerformance') -or $js.Contains('stockReturn') -or $js.Contains('benchmarkReturn') -or $js.Contains('ratioPeriod') -or $js.Contains('momentumPeriod') -or $js.Contains('trendWeight') -or $js.Contains('performanceWeight') -or $js.Contains('logRelativeStrength'))) "retired fixed-base z-score RSI return-relative and calibrated blend formulas removed"
 Assert-Check (Test-Path (Join-Path $root "scripts/rrg-formula-audit.py")) "RRG formula audit"
+Assert-Check (Test-Path (Join-Path $root "scripts/rrg-circular-audit.py")) "RRG circular model audit"
+Assert-Check ($html.Contains('data-rrg-model="classic"') -and $html.Contains('data-rrg-model="circular"') -and $js.Contains('function computeCircularSeries')) "Classic / Circular RRG model switch"
 Assert-Check (Test-Path (Join-Path $root "scripts/zoom-lock-audit.py")) "double tap zoom lock audit"
 Assert-Check ($js.Contains('function addSmoothPath') -and $js.Contains('function smoothPath') -and $js.Contains('dataset.tailPath')) "smooth RRG tail curves"
 Assert-Check ($js.Contains('function animateVisualDate') -and $js.Contains('requestAnimationFrame') -and $js.Contains('visualDateIndex')) "animated timeline marker movement"

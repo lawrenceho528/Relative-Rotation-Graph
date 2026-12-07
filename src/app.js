@@ -27,6 +27,20 @@ const DEFAULT_SMOOTH_PERIOD = 20;
 const CHART_CENTER = 100;
 const SCALE_LIMITS = { min: 1, max: 50, step: 1, initial: 10 };
 const DOUBLE_TAP_ZOOM_DELAY = 320;
+// RRG model switch. "classic" is the original Pine-style cascade, unchanged.
+// "circular" keeps the same RS-Ratio but builds RS-Momentum from a faster EMA
+// (Smooth / fastDivisor bars), so it leads RS-Ratio by close to a quarter cycle,
+// rescales it with one shared gain so both axes swing equally, then applies the
+// same short EMA to both axes (equal lag keeps the shape, removes jitter).
+// Circular mode also draws one unit the same length on both axes.
+const RRG_MODELS = ["classic", "circular"];
+const RRG_MODEL_STORAGE_KEY = "rrg.model.v1";
+const CIRCULAR_MODEL = {
+  daily: { fastDivisor: 4, axisSmoothing: 5 },
+  weekly: { fastDivisor: 2, axisSmoothing: 2 },
+  monthly: { fastDivisor: 2, axisSmoothing: 2 }
+};
+const CIRCULAR_GAIN_LIMITS = { min: 1, max: 25, minSamples: 24 };
 
 const UNIVERSES = {
   sectors: [
@@ -146,6 +160,8 @@ const state = {
   visualDateIndex: 0,
   lengthPeriod: DEFAULT_LENGTH_PERIOD,
   smoothPeriod: DEFAULT_SMOOTH_PERIOD,
+  rrgModel: readStoredRrgModel(),
+  chartYScale: 1,
   tailLength: 18,
   chartExtent: SCALE_LIMITS.initial,
   chartCenterX: CHART_CENTER,
@@ -214,6 +230,20 @@ document.querySelectorAll("[data-timeframe]").forEach((button) => {
     rebuildCurrentModel();
   });
 });
+
+document.querySelectorAll("button[data-rrg-model]").forEach((button) => {
+  button.addEventListener("click", () => {
+    const model = button.dataset.rrgModel;
+    if (!RRG_MODELS.includes(model) || state.rrgModel === model) return;
+    state.rrgModel = model;
+    writeStorage(RRG_MODEL_STORAGE_KEY, model);
+    syncRrgModelButtons();
+    stopPlayback();
+    // Both models share the same dates, so stay on the selected date to compare.
+    rebuildCurrentModel({ keepDate: true });
+  });
+});
+syncRrgModelButtons();
 
 els.refreshButton.addEventListener("click", () => {
   stopPlayback();
@@ -459,20 +489,23 @@ async function loadUniverse(forceRefresh) {
   document.documentElement.dataset.loadMs = String(Math.round(performance.now() - loadStartedAt));
 }
 
-function rebuildCurrentModel() {
+function rebuildCurrentModel(options = {}) {
   if (!state.histories.size) {
     loadUniverse(false);
     return;
   }
 
   const assets = UNIVERSES[state.universeKey];
+  const previousDateIndex = state.dateIndex;
   cancelTimelineAnimation();
   const buildStartedAt = performance.now();
   state.model = buildModel(assets, state.histories, state.timeframe);
   document.documentElement.dataset.modelBuildMs = String(Math.round(performance.now() - buildStartedAt));
-  state.dateIndex = Math.max(0, state.model.dates.length - 1);
+  const lastIndex = Math.max(0, state.model.dates.length - 1);
+  state.dateIndex = options.keepDate ? clamp(previousDateIndex, 0, lastIndex) : lastIndex;
   state.visualDateIndex = state.dateIndex;
   configureSliders();
+  els.dateSlider.value = String(state.dateIndex);
   const renderStartedAt = performance.now();
   render();
   document.documentElement.dataset.renderMs = String(Math.round(performance.now() - renderStartedAt));
@@ -530,13 +563,30 @@ function buildModel(assets, histories, timeframe) {
   const benchmark = sampleHistory(histories.get(BENCHMARK.symbol), timeframe);
   const dates = benchmark.slice(-config.history).map((row) => row.date);
   const benchmarkAligned = alignToDates(benchmark, dates);
-  const series = assets
-    .filter((asset) => histories.has(asset.symbol))
-    .map((asset) => {
-      const closes = alignToDates(sampleHistory(histories.get(asset.symbol), timeframe), dates);
-      const points = computeRrgPoints(closes, benchmarkAligned, state.lengthPeriod, state.smoothPeriod);
-      return { ...asset, points };
-    });
+  const available = assets.filter((asset) => histories.has(asset.symbol));
+  const closesBySymbol = available.map((asset) =>
+    alignToDates(sampleHistory(histories.get(asset.symbol), timeframe), dates)
+  );
+  document.documentElement.dataset.activeRrgModel = state.rrgModel;
+
+  let series;
+  if (state.rrgModel === "circular") {
+    const circular = computeCircularSeries(
+      closesBySymbol,
+      benchmarkAligned,
+      state.lengthPeriod,
+      state.smoothPeriod,
+      CIRCULAR_MODEL[timeframe] ?? CIRCULAR_MODEL.daily
+    );
+    document.documentElement.dataset.circularGain = circular.gain.toFixed(3);
+    series = available.map((asset, index) => ({ ...asset, points: circular.points[index] }));
+  } else {
+    delete document.documentElement.dataset.circularGain;
+    series = available.map((asset, index) => ({
+      ...asset,
+      points: computeRrgPoints(closesBySymbol[index], benchmarkAligned, state.lengthPeriod, state.smoothPeriod)
+    }));
+  }
 
   return {
     dates,
@@ -637,6 +687,77 @@ function computeRrgPoints(closes, benchmark, lengthPeriod, smoothPeriod) {
   return points;
 }
 
+function computeCircularSeries(closesBySymbol, benchmark, lengthPeriod, smoothPeriod, config) {
+  // Same RS-Ratio as the classic model; only RS-Momentum and the drawing change.
+  const fastLength = Math.max(2, Math.round(smoothPeriod / config.fastDivisor));
+  const components = closesBySymbol.map((closes) => {
+    const ratio = computeRrgPoints(closes, benchmark, lengthPeriod, smoothPeriod).map((point) =>
+      point ? point.ratio : null
+    );
+    const fastRatio = ema(ratio, fastLength);
+    const momentum = ratio.map((value, index) =>
+      value === null || fastRatio[index] === null ? null : (value / fastRatio[index]) * 100 - CHART_CENTER
+    );
+    // Equal smoothing on both axes: identical lag, so the loop shape is kept.
+    return {
+      ratio: ema(
+        ratio.map((value) => (value === null ? null : value - CHART_CENTER)),
+        config.axisSmoothing
+      ),
+      momentum: ema(momentum, config.axisSmoothing)
+    };
+  });
+
+  // One gain for every symbol on screen keeps them comparable with each other.
+  const gain = circularMomentumGain(components, lengthPeriod + 2 * smoothPeriod);
+  const points = components.map(({ ratio, momentum }) =>
+    ratio.map((value, index) =>
+      value === null || momentum[index] === null
+        ? null
+        : { ratio: CHART_CENTER + value, momentum: CHART_CENTER + momentum[index] * gain }
+    )
+  );
+
+  return { gain, points };
+}
+
+function circularMomentumGain(components, warmupBars) {
+  // Median across symbols of (RS-Ratio swing / raw RS-Momentum swing), skipping
+  // each series' EMA warm-up so seeded values do not distort the estimate.
+  const ratios = [];
+  components.forEach(({ ratio, momentum }) => {
+    const ratioValues = [];
+    const momentumValues = [];
+    const valid = ratio.filter((value, index) => value !== null && momentum[index] !== null).length;
+    // Short histories (e.g. ~60 monthly bars) skip at most half their bars.
+    const skip = Math.min(warmupBars, Math.floor(valid / 2));
+    let seen = 0;
+    for (let index = 0; index < ratio.length; index += 1) {
+      if (ratio[index] === null || momentum[index] === null) continue;
+      seen += 1;
+      if (seen <= skip) continue;
+      ratioValues.push(ratio[index]);
+      momentumValues.push(momentum[index]);
+    }
+    if (ratioValues.length < CIRCULAR_GAIN_LIMITS.minSamples) return;
+    const momentumSpread = standardDeviation(momentumValues);
+    if (momentumSpread > 0) ratios.push(standardDeviation(ratioValues) / momentumSpread);
+  });
+
+  if (!ratios.length) return CIRCULAR_GAIN_LIMITS.min;
+  ratios.sort((a, b) => a - b);
+  const middle = Math.floor(ratios.length / 2);
+  const median = ratios.length % 2 ? ratios[middle] : (ratios[middle - 1] + ratios[middle]) / 2;
+  return Number.isFinite(median) ? clamp(median, CIRCULAR_GAIN_LIMITS.min, CIRCULAR_GAIN_LIMITS.max) : 1;
+}
+
+function standardDeviation(values) {
+  if (values.length < 2) return 0;
+  const mean = values.reduce((sum, value) => sum + value, 0) / values.length;
+  const variance = values.reduce((sum, value) => sum + (value - mean) ** 2, 0) / values.length;
+  return Math.sqrt(variance);
+}
+
 function ema(values, period) {
   const multiplier = 2 / (period + 1);
   const output = [];
@@ -718,11 +839,15 @@ function renderChart(currentPoints) {
   const plot = { left: 74, top: 40, width: 862, height: 560 };
   svg.dataset.plotWidth = String(plot.width);
   svg.dataset.plotHeight = String(plot.height);
+  // Classic keeps the original geometry (same value range on both axes).
+  // Circular draws one unit the same length on both axes so round paths look round.
+  state.chartYScale = state.rrgModel === "circular" ? plot.height / plot.width : 1;
   const extent = state.chartExtent;
+  const extentY = extent * state.chartYScale;
   const minX = state.chartCenterX - extent;
   const maxX = state.chartCenterX + extent;
-  const minY = state.chartCenterY - extent;
-  const maxY = state.chartCenterY + extent;
+  const minY = state.chartCenterY - extentY;
+  const maxY = state.chartCenterY + extentY;
   svg.dataset.chartCenterX = formatChartNumber(state.chartCenterX);
   svg.dataset.chartCenterY = formatChartNumber(state.chartCenterY);
   document.documentElement.dataset.chartCenterX = svg.dataset.chartCenterX;
@@ -1138,7 +1263,9 @@ function updateChartPinch() {
   const deltaY = midpoint.y - state.pinchZoom.startMidY;
   const valueRange = state.chartExtent * 2;
   state.chartCenterX = Number((state.pinchZoom.startCenterX - (deltaX / rect.width) * valueRange).toFixed(2));
-  state.chartCenterY = Number((state.pinchZoom.startCenterY + (deltaY / rect.height) * valueRange).toFixed(2));
+  state.chartCenterY = Number(
+    (state.pinchZoom.startCenterY + (deltaY / rect.height) * valueRange * state.chartYScale).toFixed(2)
+  );
   render();
 }
 
@@ -1183,7 +1310,9 @@ function updateChartPan(event) {
   const deltaY = event.clientY - state.chartPan.startY;
   const valueRange = state.chartPan.startExtent * 2;
   state.chartCenterX = Number((state.chartPan.startCenterX - (deltaX / rect.width) * valueRange).toFixed(2));
-  state.chartCenterY = Number((state.chartPan.startCenterY + (deltaY / rect.height) * valueRange).toFixed(2));
+  state.chartCenterY = Number(
+    (state.chartPan.startCenterY + (deltaY / rect.height) * valueRange * state.chartYScale).toFixed(2)
+  );
   render();
 }
 
@@ -1373,6 +1502,20 @@ function formatDate(date) {
   return new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" }).format(
     new Date(`${date}T12:00:00`)
   );
+}
+
+function readStoredRrgModel() {
+  const stored = readStorage(RRG_MODEL_STORAGE_KEY);
+  return RRG_MODELS.includes(stored) ? stored : "classic";
+}
+
+function syncRrgModelButtons() {
+  document.querySelectorAll("button[data-rrg-model]").forEach((button) => {
+    const active = button.dataset.rrgModel === state.rrgModel;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-pressed", String(active));
+  });
+  document.documentElement.dataset.activeRrgModel = state.rrgModel;
 }
 
 function readStorage(key) {

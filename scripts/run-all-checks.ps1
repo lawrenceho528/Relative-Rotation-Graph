@@ -49,6 +49,10 @@ Run-Step "RRG formula audit" {
   & $python scripts/rrg-formula-audit.py
 }
 
+Run-Step "RRG circular model audit" {
+  & $python scripts/rrg-circular-audit.py
+}
+
 Run-Step "Workflow audit" {
   & $python scripts/workflow-audit.py
 }
