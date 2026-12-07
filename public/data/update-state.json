@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "phase": "A",
-  "cycle": "2026-12-05",
+  "cycle": "2026-12-07",
   "batch": "A",
   "batchSize": 48,
   "symbols": [
@@ -56,6 +56,6 @@
   ],
   "dataAsOf": "2026-11-09",
   "source": "Tiingo EOD API",
-  "completedAtUtc": "2026-12-05T03:44:42+00:00",
-  "cacheSha256": "94e9239b78b3f8217f965671bcd5150f49d42adb52d60a58745e0e8a7fbd0212"
+  "completedAtUtc": "2026-12-07T13:12:48+00:00",
+  "cacheSha256": "5adc255cf1b5267c5eabf90024194e122b8a764eaf961cbd9b465deb2193d4be"
 }
