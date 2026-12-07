@@ -460,6 +460,18 @@ input[type="range"] {
   touch-action: pan-y;
 }
 
+@media (min-width: 901px) {
+  /* Side-by-side layouts: the app shell only has a minimum height, so a long
+     ranking list (Industries: 38 rows) used to set the workspace height,
+     stretching the chart panel far below the drawing. Size containment keeps
+     the list out of that calculation: the chart decides the height and the
+     list scrolls inside the space left in the side panel. */
+  .rank-list {
+    contain: size;
+    min-height: 168px;
+  }
+}
+
 .rank-row {
   display: grid;
   grid-template-columns: 44px 52px minmax(0, 1fr) 72px;
