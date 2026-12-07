@@ -61,7 +61,7 @@ EXPECTED_INDUSTRIES = {
     "XSD": "Semiconductors Equal Weight",
     "INDS": "Industrial Real Estate",
     "DESK": "Office & Commercial REITs",
-    "HAUS": "Residential REITs",
+    "REZ": "Residential & Multisector REITs",
 }
 
 EXPECTED_THEMES = {

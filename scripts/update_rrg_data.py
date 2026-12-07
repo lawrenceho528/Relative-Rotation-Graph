@@ -89,7 +89,8 @@ INDUSTRIES = [
     ("XSD", "Semiconductors Equal Weight", "#3c7dd9", "Information Technology"),
     ("INDS", "Industrial Real Estate", "#9aa7ba", "Real Estate"),
     ("DESK", "Office & Commercial REITs", "#ad8f42", "Real Estate"),
-    ("HAUS", "Residential REITs", "#c96ea2", "Real Estate"),
+    # REZ replaces HAUS (Residential REIT ETF), which was delisted on 2026-11-10 and liquidated.
+    ("REZ", "Residential & Multisector REITs", "#c96ea2", "Real Estate"),
 ]
 
 THEMES = [
@@ -476,8 +477,17 @@ def build_batch(symbol_list, batch_size):
     return [symbol_list[index : index + batch_size] for index in range(0, len(symbol_list), batch_size)]
 
 
-def validate_required(rows_by_symbol):
-    """Deployment gate: every required symbol must exist with real, fresh history."""
+def validate_required(rows_by_symbol, symbols=None):
+    """Deployment gate: every required symbol must exist with real, fresh history.
+
+    ``symbols`` narrows the check to a subset (the benchmark is always checked).
+    The Batch B pre-fetch gate uses this to verify only what Batch A refreshed:
+    Batch B's own symbols are refreshed by Batch B itself and then validated in
+    full by --finalize / --validate-only. Checking them before the fetch would
+    deadlock: once any Batch B symbol went stale, Batch B could never run again
+    to refresh it.
+    """
+    required = REQUIRED_SYMBOLS if symbols is None else frozenset(symbols) | {BENCHMARK["symbol"]}
     problems = []
     benchmark_rows = rows_by_symbol.get(BENCHMARK["symbol"])
     if not benchmark_rows:
@@ -488,7 +498,7 @@ def validate_required(rows_by_symbol):
             problems.append(f"{BENCHMARK['symbol']}: {len(benchmark_rows)} rows is below {MIN_BENCHMARK_ROWS}")
         benchmark_latest = parse_date(benchmark_rows[-1]["date"])
 
-    for symbol in sorted(REQUIRED_SYMBOLS):
+    for symbol in sorted(required):
         rows = rows_by_symbol.get(symbol)
         if not rows:
             problems.append(f"{symbol}: no real history available")
@@ -507,7 +517,7 @@ def validate_required(rows_by_symbol):
         )
     print(
         f"RRG data validation passed: symbols={len(rows_by_symbol)} "
-        f"required={len(REQUIRED_SYMBOLS)} benchmarkLatest={benchmark_latest}"
+        f"required={len(required)} benchmarkLatest={benchmark_latest}"
     )
 
 
@@ -570,8 +580,9 @@ def main():
     batches = build_batch(SYMBOLS, args.batch_size)
     if args.require_batch_a and not args.batch:
         # Gate-only invocation: prove matching Batch A state without fetching.
+        # Only Batch A's symbols must already be fresh here; see validate_required.
         require_batch_a_marker(cycle, args.batch_size, args.ignore_stale_cycle)
-        validate_required(cache)
+        validate_required(cache, symbols=batches[0])
         return
     if args.require_batch_a:
         # Fail closed before issuing any Tiingo requests.
@@ -615,7 +626,16 @@ def main():
 
 
 def write_payload(rows_by_symbol, provider):
-    trimmed = {symbol: rows[-HISTORY_LIMIT:] for symbol, rows in rows_by_symbol.items() if rows}
+    # Drop symbols that have left the universe (e.g. a delisted ETF) so their frozen
+    # history is not carried forward in the cache.
+    retired = sorted(symbol for symbol in rows_by_symbol if symbol not in REQUIRED_SYMBOLS)
+    if retired:
+        print(f"Dropping symbols no longer in the universe: {', '.join(retired)}")
+    trimmed = {
+        symbol: rows[-HISTORY_LIMIT:]
+        for symbol, rows in rows_by_symbol.items()
+        if rows and symbol in REQUIRED_SYMBOLS
+    }
     generated_at = date.today().isoformat()
     data_as_of = latest_common_date(trimmed) or generated_at
     payload = {

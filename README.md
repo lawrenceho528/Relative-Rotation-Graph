@@ -75,7 +75,7 @@ Tiingo Starter allows 50 requests per hour, so the 95-symbol universe is updated
 
 **Batch A state (`public/data/update-state.json`)** records the update cycle date, phase (`A`), the exact symbols processed, the data-as-of date, the completion timestamp, and the SHA-256 of the cache it produced. Batch A's only outputs are this marker plus the merged cache commit.
 
-**Batch B matching gate.** Before issuing any Tiingo request, Batch B runs `--require-batch-a`, which fails closed unless the marker exists, belongs to the **same update cycle date**, lists exactly the expected Batch A membership, and its cache SHA-256 still matches the checked-out `rrg.json`. It also accepts a phase-`B` marker for the same cycle so re-running Batch B is idempotent. If today's Batch A is missing, failed, stale, or the cache diverged, Batch B stops without fetching and without deploying.
+**Batch B matching gate.** Before issuing any Tiingo request, Batch B runs `--require-batch-a`, which fails closed unless the marker exists, belongs to the **same update cycle date**, lists exactly the expected Batch A membership, and its cache SHA-256 still matches the checked-out `rrg.json`. It also accepts a phase-`B` marker for the same cycle so re-running Batch B is idempotent. If today's Batch A is missing, failed, stale, or the cache diverged, Batch B stops without fetching and without deploying. The gate also requires fresh history for the benchmark and the Batch A symbols only; Batch B's own symbols are refreshed by Batch B and then validated in full by `--finalize` and `--validate-only`, so a stale or newly added Batch B symbol can never lock Batch B out.
 
 **Deployment gates.** `Deploy app` (push to `main`) runs `--deploy-gate`, which requires full universe validation **and** a phase-`B` marker - a Batch-A-only intermediate commit can therefore never publish, and a half-updated universe is never visible. GitHub keeps serving the previous artifact whenever a deploy job fails.
 
@@ -86,6 +86,7 @@ Tiingo Starter allows 50 requests per hour, so the 95-symbol universe is updated
 - Batch A fails → Batch B fails closed at the marker gate; Pages keeps the last verified data.
 - Batch A succeeds, Batch B fails → the intermediate cache + phase-`A` marker are committed and recoverable (re-run Batch B); Pages keeps the last verified data.
 - Both succeed → exactly one deployment with the complete 95-symbol universe.
+- A ticker is delisted (Tiingo stops returning new rows) → the full-universe validation names it once it is more than 10 days behind SPY; replace or remove it in `scripts/update_rrg_data.py`, `src/app.js` and `scripts/universe-audit.py`. The next run drops its frozen history from `rrg.json`.
 
 **Updater details** (unchanged semantics):
 

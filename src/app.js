@@ -80,7 +80,7 @@ const UNIVERSES = {
     ["XSD", "Semiconductors Equal Weight", "#3c7dd9", "Information Technology"],
     ["INDS", "Industrial Real Estate", "#9aa7ba", "Real Estate"],
     ["DESK", "Office & Commercial REITs", "#ad8f42", "Real Estate"],
-    ["HAUS", "Residential REITs", "#c96ea2", "Real Estate"]
+    ["REZ", "Residential & Multisector REITs", "#c96ea2", "Real Estate"]
   ].map(toAsset),
   themes: [
     ["AIQ", "AI & Technology", "#7c83fd", "Artificial Intelligence"],
