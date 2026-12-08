@@ -7,6 +7,7 @@ Interactive iPad-ready Relative Rotation Graph for U.S. equity sector, industry,
 - A static Progressive Web App that can be hosted on GitHub Pages and added to the iPad Home Screen from Safari.
 - RRG-style sector, industry, theme, and index rotation against `SPY`.
 - Real-data-only updating: every published price row is downloaded Tiingo EOD history; the pipeline never generates or substitutes synthetic market data.
+- A **Classic / Circular** model switch. Classic is the original Pine-style formula. Circular keeps the same RS-Ratio but uses a faster, rescaled RS-Momentum and an equal axis scale, so symbols trace rounder clockwise rotation paths. The choice is remembered on the device. See `REFERENCE_ALIGNMENT.md`.
 - Date control through the timeline slider and previous/play/next buttons.
 - Graph panning by pressing and dragging inside the chart.
 - Continuous two-finger graph zoom and pan inside the chart.

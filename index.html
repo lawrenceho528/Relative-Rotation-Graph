@@ -41,6 +41,26 @@
           <button class="segment" type="button" data-timeframe="weekly">Weekly</button>
           <button class="segment" type="button" data-timeframe="monthly">Monthly</button>
         </div>
+        <div class="segmented model-segmented" role="group" aria-label="RRG model">
+          <button
+            class="segment active"
+            type="button"
+            data-rrg-model="classic"
+            aria-pressed="true"
+            title="Classic: original Pine-style RS-Ratio and RS-Momentum"
+          >
+            Classic
+          </button>
+          <button
+            class="segment"
+            type="button"
+            data-rrg-model="circular"
+            aria-pressed="false"
+            title="Circular: faster, rescaled RS-Momentum and equal axis scale for rounder rotation paths"
+          >
+            Circular
+          </button>
+        </div>
         <button class="icon-button" type="button" id="refreshButton" aria-label="Refresh market data" title="Refresh market data">
           ↻
         </button>

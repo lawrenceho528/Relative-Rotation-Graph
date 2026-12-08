@@ -157,6 +157,10 @@ h2 {
   min-width: 300px;
 }
 
+.model-segmented {
+  min-width: 190px;
+}
+
 .segment,
 .icon-button {
   border: 0;
@@ -710,7 +714,8 @@ input[type="range"] {
   }
 
   .segmented[aria-label="Universe"],
-  .timeframe-segmented {
+  .timeframe-segmented,
+  .model-segmented {
     min-width: 0;
   }
 
