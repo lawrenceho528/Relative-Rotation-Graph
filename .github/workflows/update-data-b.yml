@@ -10,23 +10,53 @@ permissions:
   pages: write
   id-token: write
 
-concurrency:
-  group: pages
-  cancel-in-progress: true
-
 jobs:
-  batch-b:
+  # GitHub often starts scheduled runs hours late, so Batch B can land in the
+  # same UTC hour as Batch A and hit Tiingo's hourly limit (429). This job waits,
+  # without any request, for the next UTC hour after the last completed batch.
+  # It holds no deploy lock, so merges to main still deploy while it waits.
+  wait-for-tiingo-hour:
     if: github.ref == 'refs/heads/main'
-    timeout-minutes: 30
+    timeout-minutes: 75
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+    permissions:
+      contents: read
+    outputs:
+      cycle: ${{ steps.cycle.outputs.cycle }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.x"
+      - id: cycle
+        name: Record the update cycle (UTC date Batch B started)
+        run: echo "cycle=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+      - name: Wait for a fresh Tiingo hour after the last batch (no requests)
+        run: python scripts/update_rrg_data.py --wait-for-tiingo-hour
+
+  batch-b:
+    needs: wait-for-tiingo-hour
+    if: github.ref == 'refs/heads/main'
+    timeout-minutes: 75
+    runs-on: ubuntu-latest
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    env:
+      RRG_UPDATE_CYCLE: ${{ needs.wait-for-tiingo-hour.outputs.cycle }}
+    steps:
+      # Latest main, so anything merged during the wait is included and the data commit can push.
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - name: Re-check the Tiingo hour against the latest marker (no requests)
+        run: python scripts/update_rrg_data.py --wait-for-tiingo-hour
       - name: Verify matching Batch A state (fail closed, no requests)
         run: python scripts/update_rrg_data.py --require-batch-a
       - name: Batch B - update remaining symbols and finalize

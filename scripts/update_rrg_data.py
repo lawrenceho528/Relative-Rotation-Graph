@@ -31,6 +31,16 @@ MIN_BENCHMARK_ROWS = 252
 STALE_TOLERANCE_DAYS = 10
 # Tiingo Starter allows 50 requests/hour; batches stay safely below that.
 MAX_BATCH_SIZE = 48
+# Tiingo's hourly request limit resets on the UTC clock hour: every Batch B 429
+# (Oct 30, Nov 3, Nov 10, Nov 11 2026) started in the same UTC hour as Batch A,
+# and every success started in a later hour, even 27 minutes after Batch A.
+# GitHub delays scheduled runs unpredictably, so Batch B waits (without any
+# request) for the next UTC hour after the last completed batch, plus a buffer.
+TIINGO_HOUR_BUFFER = timedelta(seconds=90)
+MAX_TIINGO_HOUR_WAIT = timedelta(minutes=62)
+# Set by the Batch B workflow's first job so a wait that crosses midnight UTC
+# keeps the update cycle date Batch B started on.
+CYCLE_ENV = "RRG_UPDATE_CYCLE"
 TIMEFRAMES = {
     "daily": {"history": 1250},
     "weekly": {"history": 260},
@@ -412,6 +422,49 @@ def write_marker(phase, cycle, batch_symbols, data_as_of, source):
     return marker
 
 
+def seconds_until_fresh_tiingo_hour(completed_at, now):
+    """Seconds to wait so no request shares a UTC clock hour with the last batch."""
+    resume_at = completed_at.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1) + TIINGO_HOUR_BUFFER
+    return max(0.0, (resume_at - now).total_seconds()), resume_at
+
+
+def wait_for_fresh_tiingo_hour(now_fn=None, sleep_fn=None):
+    """Wait, issuing no requests, until the UTC hour after the last completed batch."""
+    now_fn = now_fn or (lambda: datetime.now(timezone.utc))
+    sleep_fn = sleep_fn or time.sleep
+    marker = load_marker() or {}
+    completed_raw = marker.get("completedAtUtc")
+    if not completed_raw:
+        print("Tiingo hour check: no completed batch marker; no wait needed")
+        return 0.0
+    completed_at = datetime.fromisoformat(completed_raw)
+    if completed_at.tzinfo is None:
+        completed_at = completed_at.replace(tzinfo=timezone.utc)
+    wait, resume_at = seconds_until_fresh_tiingo_hour(completed_at, now_fn())
+    finished = f"last batch (phase {marker.get('phase')}) finished at {completed_at:%Y-%m-%d %H:%M:%S} UTC"
+    if wait <= 0:
+        print(f"Tiingo hour check: {finished}, in an earlier UTC hour; no wait needed")
+        return 0.0
+    if wait > MAX_TIINGO_HOUR_WAIT.total_seconds():
+        raise SystemExit(
+            f"{MARKER_PATH}: completedAtUtc {completed_raw} is in the future "
+            f"({wait / 60:.0f} minutes away); refusing to wait"
+        )
+    print(
+        f"Tiingo hour check: {finished}; Tiingo's hourly limit resets on the hour. "
+        f"Waiting {wait / 60:.1f} minutes until {resume_at:%H:%M:%S} UTC before any request."
+    )
+    remaining = wait
+    while remaining > 0:
+        step = min(300.0, remaining)
+        sleep_fn(step)
+        remaining -= step
+        if remaining > 0:
+            print(f"  ... {remaining / 60:.0f} minutes left")
+    print("Tiingo hour check: new UTC hour reached; continuing")
+    return wait
+
+
 def require_batch_a_marker(cycle, batch_size, ignore_stale_cycle):
     """Batch B gate: prove the checked-out cache carries today's completed Batch A.
 
@@ -562,11 +615,23 @@ def main():
         metavar="YYYY-MM-DD",
         type=str,
         default=None,
-        help="update cycle date used by the Batch A marker gate (default: current UTC date)",
+        help=f"update cycle date used by the Batch A marker gate (default: ${CYCLE_ENV}, else current UTC date)",
+    )
+    parser.add_argument(
+        "--wait-for-tiingo-hour",
+        action="store_true",
+        help="wait, without any request, until the UTC hour after the last completed batch (fresh Tiingo hourly limit)",
     )
     args = parser.parse_args()
 
-    cycle = date.fromisoformat(args.cycle) if args.cycle else datetime.now(timezone.utc).date()
+    if args.wait_for_tiingo_hour:
+        wait_for_fresh_tiingo_hour()
+        return
+
+    cycle_text = args.cycle or os.environ.get(CYCLE_ENV)
+    cycle = date.fromisoformat(cycle_text) if cycle_text else datetime.now(timezone.utc).date()
+    if not args.cycle and os.environ.get(CYCLE_ENV):
+        print(f"Update cycle {cycle.isoformat()} taken from {CYCLE_ENV}")
 
     cache = load_cache()
     if args.validate_only:
