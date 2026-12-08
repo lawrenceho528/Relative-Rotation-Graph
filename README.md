@@ -22,7 +22,7 @@ The generated data file `public/data/rrg.json` is the persisted real-history cac
 ```powershell
 $env:TIINGO_API_KEY = "your-tiingo-key"
 python .\scripts\update_rrg_data.py --provider tiingo --batch A --batch-size 48
-# at least one hour later (a separate Tiingo request window)
+# in a later UTC hour (Tiingo's hourly limit resets on the hour)
 python .\scripts\update_rrg_data.py --provider tiingo --batch B --batch-size 48 --finalize
 ```
 
@@ -67,18 +67,20 @@ The app includes `.nojekyll` so GitHub Pages serves the static PWA files directl
 
 ## Daily Data Update Workflow
 
-Tiingo Starter allows 50 requests per hour, so the 95-symbol universe is updated in two **independent scheduled runs** - no runner ever sleeps between request windows:
+Tiingo Starter allows 50 requests per hour, so the 95-symbol universe is updated in two **independent scheduled runs**:
 
 | Run | Schedule (weekdays) | Workflow | Work |
 |---|---|---|---|
 | **Batch A** | 22:30 UTC | `.github/workflows/update-data-a.yml` | `--batch A --batch-size 48 --write-phase A` - updates the first 48 symbols, writes the cache, records a completion marker, commits, exits. **Never deploys.** |
-| **Batch B** | 23:35 UTC | `.github/workflows/update-data-b.yml` | `--batch B --batch-size 48 --finalize --require-batch-a --write-phase B` - updates the remaining 47 symbols, finalizes, validates, commits, then builds and deploys GitHub Pages **once**. |
+| **Batch B** | 23:35 UTC | `.github/workflows/update-data-b.yml` | waits if needed for a fresh Tiingo hour, then `--batch B --batch-size 48 --finalize --require-batch-a --write-phase B` - updates the remaining 47 symbols, finalizes, validates, commits, then builds and deploys GitHub Pages **once**. |
+
+**Tiingo hour wait.** Tiingo's hourly request limit resets on the UTC clock hour, and GitHub often starts scheduled runs hours late, so Batch B sometimes started in the same UTC hour as Batch A and got HTTP 429 (Oct 30, Nov 3, Nov 10, Nov 11 2026). Batch B's first job (`wait-for-tiingo-hour`) records the update cycle date, then runs `--wait-for-tiingo-hour`, which issues no requests and waits until 90 seconds past the next UTC hour after the marker's `completedAtUtc` (zero on most days, at most about an hour, capped at 62 minutes). It holds no deploy lock, so merges still deploy while it waits. The `batch-b` job then checks out the latest `main`, re-checks the hour (this covers two Batch B runs back to back), and uses the recorded cycle via `RRG_UPDATE_CYCLE`, so a wait across midnight UTC still matches that day's Batch A marker.
 
 **Batch A state (`public/data/update-state.json`)** records the update cycle date, phase (`A`), the exact symbols processed, the data-as-of date, the completion timestamp, and the SHA-256 of the cache it produced. Batch A's only outputs are this marker plus the merged cache commit.
 
 **Batch B matching gate.** Before issuing any Tiingo request, Batch B runs `--require-batch-a`, which fails closed unless the marker exists, belongs to the **same update cycle date**, lists exactly the expected Batch A membership, and its cache SHA-256 still matches the checked-out `rrg.json`. It also accepts a phase-`B` marker for the same cycle so re-running Batch B is idempotent. If today's Batch A is missing, failed, stale, or the cache diverged, Batch B stops without fetching and without deploying. The gate also requires fresh history for the benchmark and the Batch A symbols only; Batch B's own symbols are refreshed by Batch B and then validated in full by `--finalize` and `--validate-only`, so a stale or newly added Batch B symbol can never lock Batch B out.
 
-**Deployment gates.** `Deploy app` (push to `main`) runs `--deploy-gate`, which requires full universe validation **and** a phase-`B` marker - a Batch-A-only intermediate commit can therefore never publish, and a half-updated universe is never visible. GitHub keeps serving the previous artifact whenever a deploy job fails.
+**Deployment gates.** `Deploy app` (push to `main`) runs `--deploy-gate`, which requires full universe validation **and** a phase-`B` marker - a Batch-A-only intermediate commit can therefore never publish, and a half-updated universe is never visible. GitHub keeps serving the previous artifact whenever a deploy job fails. `Deploy app` and Batch B's `batch-b` job share the `pages` concurrency group with `cancel-in-progress: false`: runs queue instead of cancelling each other, so back-to-back merges both finish and a merge can never cancel a running Batch B. (GitHub keeps one pending run per group, so a third run queued behind two may replace the waiting one.) `Deploy app` checks out the latest `main`, not the pushed commit, so a deploy that waited in the queue publishes the newest code and data.
 
 **Manual operation.** Dispatch `Update RRG data (Batch A)` or `(Batch B)` from the Actions tab on `main`; Batch B always enforces the same matching gate. For documented maintenance only, the updater accepts `--ignore-stale-cycle`, which permits Batch B against an **older-cycle** Batch A marker (for example replaying a missed day) - completeness and provenance are still fully enforced by `--finalize`, and the flag is deliberately not wired into any production workflow.
 
@@ -87,6 +89,7 @@ Tiingo Starter allows 50 requests per hour, so the 95-symbol universe is updated
 - Batch A fails → Batch B fails closed at the marker gate; Pages keeps the last verified data.
 - Batch A succeeds, Batch B fails → the intermediate cache + phase-`A` marker are committed and recoverable (re-run Batch B); Pages keeps the last verified data.
 - Both succeed → exactly one deployment with the complete 95-symbol universe.
+- Batch B gets HTTP 429 anyway (for example a manual Batch A re-run in the same hour) → nothing is committed; re-run Batch B, and its wait job picks a fresh hour.
 - A ticker is delisted (Tiingo stops returning new rows) → the full-universe validation names it once it is more than 10 days behind SPY; replace or remove it in `scripts/update_rrg_data.py`, `src/app.js` and `scripts/universe-audit.py`. The next run drops its frozen history from `rrg.json`.
 
 **Updater details** (unchanged semantics):

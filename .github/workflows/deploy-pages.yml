@@ -11,9 +11,11 @@ permissions:
   pages: write
   id-token: write
 
+# Queue instead of cancel: back-to-back merges both finish, and a merge can no
+# longer cancel a running Batch B (same group).
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   deploy:
@@ -22,7 +24,11 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
     steps:
+      # Latest main, not the pushed commit: a deploy queued behind Batch B or another
+      # deploy must publish the newest code and data, never an older snapshot.
       - uses: actions/checkout@v4
+        with:
+          ref: main
       - uses: actions/setup-python@v5
         with:
           python-version: "3.x"
